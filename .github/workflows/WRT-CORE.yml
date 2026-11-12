@@ -91,6 +91,12 @@ env:
   WRT_TEST: ${{inputs.WRT_TEST}}
   MT_MODE: ${{inputs.MT_MODE}}
   WRT_VARIANT: ${{inputs.WRT_VARIANT}}
+  # 在线升级（luci-app-online-upgrade）的出厂升级源仓库。
+  # 上游 Scripts/OnlineUpgradePreset.sh 的默认值是 LianXia233/OpenWRT-CI，
+  # 但本仓库的 Release 发在 doraiba/OpenWRT-CI：不改这一行，固件会去上游
+  # 仓库找同名资产，命中后装的就不是本仓库编的固件（自用变体的 SelfUse
+  # 资产在上游根本不存在，表现为「检查更新一直失败/更新到别人的包」）。
+  ONLINE_UPGRADE_SOURCE_REPO: doraiba/OpenWRT-CI
 
 jobs:
   core:
