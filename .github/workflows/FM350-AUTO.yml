@@ -17,14 +17,7 @@
 name: FM350 变体定时编译
 
 on:
-  # 每周一 05:00 CST 定时编译。GitHub Actions 的 cron 走 UTC，
-  # 故写 0 21 * * 0（UTC 周日 21:00 = 北京时间周一 05:00），
-  # 不要误改成 * * 1 —— 那会是北京时间周二 05:00。
-  # 自用配置 H5000M-NETMONITOR-AUTO.yml 仍保持每日编译。
-  # 旧版本 Releases 由 WRT-CORE 在本次固件发布成功后按分组清理，不再先清空再编译。
-  schedule:
-    - cron: 0 21 * * 0
-  # 也可手动触发
+  # 仅手动触发：本 fork 已关闭每日定时编译（旧 Releases 由 WRT-CORE 在发布成功后按归组清理）
   workflow_dispatch:
     inputs:
       PACKAGE:
