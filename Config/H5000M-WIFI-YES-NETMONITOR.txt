@@ -170,11 +170,10 @@ CONFIG_PACKAGE_luci-i18n-honk-zh-cn=n
 # CONFIG_PACKAGE_luci-app-honk=y 时才导入包并跑 Rust 预编译。
 # 恢复时把上述 =n 改回 =y；参数见 commit 1a2e541。
 #
-# ⚠️ 注意：下方 daeuniverse 段需要 v2ray-geoip / v2ray-geosite（dae 的
-# 硬依赖），故这两个包不再随 honk 一起置 n —— 它们由 dae 段显式选中。
-# kmod-sched-core / kmod-sched-bpf / kmod-veth / ca-bundle 同理。
-#
-# 内核 BTF 也不再关闭：dae 的 CO-RE 必须要它（见下方 daeuniverse 段）。
+# ℹ️ 2026-12-10：dae 段整体休眠后，它连带拉进来的运行期依赖一并回退 ——
+# v2ray-geoip / v2ray-geosite / kmod-sched-core / kmod-sched-bpf / unzip 与
+# 内核 BTF 全部置 n，固件体积回收约 9.7MB。恢复 dae 时按下方 dae 段逐项改回。
+# （此前这段写的是「这些包由 dae 段显式选中、BTF 不关闭」，已随 dae 一起失效。）
 
 # ===== luci-app-daeuniverse：DAE Universe（dae 核心，自用）=====
 #
@@ -210,21 +209,29 @@ CONFIG_PACKAGE_luci-i18n-honk-zh-cn=n
 # dae 主包随插件一起暂停编译；恢复插件时一并改回 =y
 # CONFIG_PACKAGE_dae is not set
 
-# ----- dae 的运行期依赖（按 dae/Makefile 的 DEPENDS 逐项显式选中）-----
-# 做法与 NetWiz / netmonitor 配置一致：依赖只靠 DEPENDS 隐式解析时，
-# 一旦上游调整打包或某依赖在别的配置层被置 =n，make defconfig 后会缺功能组件。
+# ----- dae 的运行期依赖（2026-12-10 随 dae 一起置 n，恢复 dae 时改回 =y）-----
+# 原先按 dae/Makefile 的 DEPENDS 逐项显式选中：
 #   +ca-bundle                     —— 上面 taygedo 段已选中
 #   +kmod-sched-core +kmod-sched-bpf +kmod-veth
 #   +v2ray-geoip +v2ray-geosite    —— feed 的 net/v2ray-geodata 提供
-CONFIG_PACKAGE_kmod-sched-core=y
-CONFIG_PACKAGE_kmod-sched-bpf=y
-CONFIG_PACKAGE_kmod-veth=y
-CONFIG_PACKAGE_v2ray-geoip=y
-CONFIG_PACKAGE_v2ray-geosite=y
-# luci-app-daeuniverse 的 LUCI_DEPENDS 含 +unzip（Doona 面板下载脚本用）
-CONFIG_PACKAGE_unzip=y
+#   +unzip                         —— luci-app-daeuniverse 的 LUCI_DEPENDS（Doona 面板）
+# dae 不编译后它们全是死重：设备实测 v2ray 数据占 squashfs 约 5.2MB
+# （geoip.dat 23,876,117B + geosite.dat 2,413,746B），且 `apk info -R` 显示
+# 无任何包依赖它们（只有 libc）。dae 若要恢复，这 5 项连同下面 dae 主包一起改回 =y。
+# kmod-veth 例外：podman 段（第 139 行）另有 =y，容器网络仍然需要它，勿删。
+# CONFIG_PACKAGE_kmod-sched-core is not set
+# CONFIG_PACKAGE_kmod-sched-bpf is not set
+# CONFIG_PACKAGE_v2ray-geoip is not set
+# CONFIG_PACKAGE_v2ray-geosite is not set
+# CONFIG_PACKAGE_unzip is not set
 
-# ----- 内核侧：dae 的 eBPF CO-RE 硬前提 -----
+# ----- 内核侧：dae 的 eBPF CO-RE 硬前提（2026-12-10 随 dae 一起关闭）-----
+# ⏸ 已关闭：DEBUG_INFO / DEBUG_INFO_BTF 只服务于 dae、honk 的 CO-RE，两者都不编译后
+#   它是纯代价 —— BTF 占内核镜像 4.0MB（设备实测 /sys/kernel/btf/vmlinux = 4,172,770B），
+#   且 KERNEL_DEBUG_INFO_BTF `select DWARVES`，会把 pahole 拉进构建关键路径。
+#   恢复 dae/honk 时把下面两行 `is not set` 改回 =y，并把 REDUCED 显式关掉，
+#   三者必须同时成立，原因见下方 Kconfig 约束说明。
+#
 # dae/Makefile 的 description 明确要求：
 #   CONFIG_KERNEL_CGROUP_BPF / CONFIG_KERNEL_BPF_EVENTS /
 #   CONFIG_KERNEL_KPROBES / CONFIG_KERNEL_KPROBE_EVENTS /
@@ -236,11 +243,12 @@ CONFIG_PACKAGE_unzip=y
 # 即三者必须同时成立：DEBUG_INFO=y、BTF=y、REDUCED 显式关掉。
 # 只写 BTF=y 而不关 REDUCED 的话，BTF 会被 Kconfig 判为不可选，
 # dae 的 BTF choice 随即落到 vmlinux-btf 分支 → 依赖不存在的包 → 静默丢包。
-CONFIG_KERNEL_DEBUG_INFO=y
-CONFIG_KERNEL_DEBUG_INFO_BTF=y
-# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
-# BTF 打开后 KERNEL_BPF_EVENTS 默认 y（default y if KERNEL_DEBUG_INFO_BTF），
-# 这里仍显式选中；BPF_EVENTS 会 select KERNEL_KPROBES。
+# CONFIG_KERNEL_DEBUG_INFO is not set
+# CONFIG_KERNEL_DEBUG_INFO_BTF is not set
+# 仅保留这三个 eBPF 观察类符号：体积影响可忽略（合计几十 KB），
+# 其他 eBPF 工具链（bpftrace / xdp 类包）可能用到，删掉容易连带丢包。
+# 注意 BTF 关闭后 KERNEL_BPF_EVENTS 不再默认 y，只能靠这里显式选中；
+# BPF_EVENTS 会 select KERNEL_KPROBES。
 CONFIG_KERNEL_BPF_EVENTS=y
 CONFIG_KERNEL_KPROBES=y
 CONFIG_KERNEL_CGROUP_BPF=y
