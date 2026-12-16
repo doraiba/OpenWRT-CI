@@ -391,39 +391,14 @@ jobs:
 
           $GITHUB_WORKSPACE/Scripts/fetch-packages-taygedo.sh
 
-      # luci-app-honk（eBPF 透明代理）：配置驱动导入，与机型名解耦。
-      #
-      # 触发条件只有一个 —— Config/$WRT_CONFIG.txt 里写了
-      # CONFIG_PACKAGE_luci-app-honk=y（上一步「初始化构建变量」已把结果
-      # 落到 env.WRT_HONK）。给其他配置加 honk 只需动配置文件一行。
-      #
-      # 取包脚本 Scripts/fetch-packages-honk.sh 只做两件事：
-      #   1. 复制 honk 与 luci-app-honk 两个包到 package/，供 defconfig 选包；
-      #   2. 清掉包内预编译 honk-core.bin / .stamp —— 该文件是上游 Release 的
-      #      aarch64_generic 产物，Cortex-A53 上 apk 会拒装；导入阶段必须先清掉，
-      #      等下方「预编译全部 Rust 后端」第 ⑤ 段用官方 Rust SDK 源码编译。
-      #
-      # Rust 工具链不在本步骤安装：与 fm350 / mt5700 / taygedo / AirPi 一致，
-      # 统一由 Scripts/build-honk-prebuilt.sh 在 runner 侧准备 rustup + Zig +
-      # bpf-linker，buildroot 只消费产物。
-      #
-      # 必须早于 defconfig：包未就位时 CONFIG_PACKAGE_honk=y 是孤立符号，
-      # 会被连同依赖一起静默丢弃，表现为「编译全绿、固件里没有 honk」。
-      # 也必须晚于「更新 feeds 软件源」—— luci-app-honk/Makefile 走
-      # feeds/luci/luci.mk 编译框架。
-      - name: 导入 honk / luci-app-honk（配置驱动，可选）
-        if: env.WRT_HONK == 'true'
-        run: |
-          cd ./wrt/package/
-
-          $GITHUB_WORKSPACE/Scripts/fetch-packages-honk.sh
-
-          LUCI_MK="$(pwd)/../feeds/luci/luci.mk"
-          if [ ! -f "$LUCI_MK" ]; then
-            echo "::error::未找到 $LUCI_MK：feeds 未更新或 luci feed 未展开"
-            exit 1
-          fi
-          echo "luci.mk 就位：$LUCI_MK"
+      # luci-app-honk 的独立导入步骤已于 2026-12-13 删除：上游
+      # QiuSimons/luci-app-honk 并入 QiuSimons/luci-app-daeuniverse 仓库，
+      # 独立的 luci-app-honk 前端不再存在（仓库根只剩 dae / honk /
+      # luci-app-daeuniverse），旧的 honk_* tag 也已删除，因此
+      # Scripts/fetch-packages-honk.sh 的 clone --branch <tag> 必然失败。
+      # honk 包骨架现在由下方「导入 luci-app-daeuniverse」步骤一并取回，
+      # 时机同样早于 defconfig；honk-core 仍由「预编译全部 Rust 后端」第 ⑤ 段
+      # 按 package/honk + CONFIG_PACKAGE_honk=y 触发源码编译。
 
       # luci-app-daeuniverse（DAE Universe：dae 核心）：配置驱动导入，与机型名解耦。
       #
@@ -433,9 +408,10 @@ jobs:
       # 其余机型零影响。
       #
       # 取包脚本 Scripts/fetch-packages-daeuniverse.sh 负责三件事：
-      #   1. 从上游取 dae / luci-app-daeuniverse 两个包（**不取 honk** ——
-      #      本仓库另有 QiuSimons/luci-app-honk 的独立取包链，两个源都叫
-      #      honk，同时导入必然撞名）；
+      #   1. 从上游取 dae / honk / luci-app-daeuniverse 三个包（上游已把
+      #      独立的 luci-app-honk 前端并入本仓库，honk 只能从这里取）；
+      #      dae 与 honk 是 luci-app-daeuniverse 的两个可选内核，由配置层的
+      #      DAEU_WITH_DAE / DAEU_WITH_HONK 决定谁真正编进固件；
       #   2. 剔除 feeds/packages/net/dae（官方 daeuniverse/dae 2.0.0，走
       #      golang/host 在 buildroot 内源码编译）—— 与本仓库要用的
       #      QiuSimons kdae 分支**包名完全相同**，两者并存时 OpenWrt 在 scan
@@ -933,6 +909,13 @@ jobs:
         timeout-minutes: 45
         run: |
           cd ./wrt/
+
+          # 只启用了 honk 内核（DAEU_WITH_DAE=n）时跳过：dae 不进固件，
+          # 预编译一个用不上的 Go 二进制纯属浪费时间。
+          if ! grep -qx 'CONFIG_DAEU_WITH_DAE=y' ./.config; then
+            echo "dae 内核未选中（DAEU_WITH_DAE=n），跳过 dae 预编译"
+            exit 0
+          fi
 
           bash "$GITHUB_WORKSPACE/Scripts/build-dae-prebuilt.sh"
 

@@ -124,14 +124,15 @@ taygedo)
 
 honk)
 	# honk 改为源码编译后，仍有四个静默失败形态：
-	#   1. 包目录缺失 —— fetch-packages-honk.sh 没跑 / clone 失败；
+	#   1. 包目录缺失 —— fetch-packages-daeuniverse.sh 没跑 / clone 失败；
 	#   2. .config 未选中 —— 包在 defconfig 之后才就位，或被依赖裁掉；
 	#   3. 预编译 core 混入 —— files/honk-core.bin 存在会让 build_honk_core.sh
 	#      --if-needed 直接跳过 Build/Compile，最终 apk 里的 core 仍是上游
 	#      aarch64_generic，Cortex-A53 上 apk 拒装 / 运行架构不符；
 	#   4. BTF 被 REDUCED 挤掉 —— 启动时报找不到 /sys/kernel/btf/vmlinux。
+	# 前端不再是 luci-app-honk：上游已把它并入 luci-app-daeuniverse
+	# （honk 是 daeuniverse 的两个可选内核之一），此处只断言内核包。
 	need_pkg_dir honk
-	need_pkg_dir luci-app-honk
 	[ -x ./package/honk/build_honk_core.sh ] \
 		|| die "package/honk/build_honk_core.sh 缺失或不可执行：build-honk-prebuilt.sh 的源码编译入口失效"
 	[ -f ./package/honk/honk_toolchain.sh ] \
@@ -147,8 +148,6 @@ honk)
 
 	for SYM in \
 		CONFIG_PACKAGE_honk \
-		CONFIG_PACKAGE_luci-app-honk \
-		CONFIG_PACKAGE_luci-i18n-honk-zh-cn \
 		CONFIG_HONK_USE_KERNEL_BTF \
 		CONFIG_KERNEL_DEBUG_INFO \
 		CONFIG_KERNEL_DEBUG_INFO_BTF; do
@@ -172,11 +171,8 @@ daeuniverse)
 	#      KERNEL_DEBUG_INFO_REDUCED 挤掉，dae 会因依赖不存在的包被静默丢弃；
 	#   4. 内核 eBPF 前提缺失 —— CGROUP_BPF / BPF_EVENTS / KPROBES 任一没开，
 	#      编译照样全绿，但设备上 dae 一启动就失败；
-	#   5. 预编译产物缺失 —— dae.bin 由「预编译 dae 后端」产出，不在这里断言。
-	need_pkg_dir dae
+	#   5. 预编译产物缺失 —— dae.bin / honk-core.bin 由预编译步骤产出，不在这里断言。
 	need_pkg_dir luci-app-daeuniverse
-	[ -x ./package/dae/build_dae_core.sh ] \
-		|| die "package/dae/build_dae_core.sh 缺失或不可执行：build-dae-prebuilt.sh 的预编译入口失效"
 
 	# feed 侧的同名 dae 必须已被剔除，否则 scan 阶段两个 dae 随机取其一
 	[ ! -e ./feeds/packages/net/dae ] \
@@ -185,8 +181,6 @@ daeuniverse)
 	for SYM in \
 		CONFIG_PACKAGE_luci-app-daeuniverse \
 		CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn \
-		CONFIG_DAEU_WITH_DAE \
-		CONFIG_PACKAGE_dae \
 		CONFIG_PACKAGE_kmod-sched-core \
 		CONFIG_PACKAGE_kmod-sched-bpf \
 		CONFIG_PACKAGE_kmod-veth \
@@ -200,6 +194,30 @@ daeuniverse)
 		CONFIG_KERNEL_CGROUP_BPF; do
 		need_symbol "$SYM" "包未就位 / 配置被依赖裁掉 / BTF 被 REDUCED 挤掉？" 'dae\|DEBUG_INFO\|BPF\|KPROBE'
 	done
+
+	# honk / dae 两个内核二选一（也可同时），按 .config 实际选择逐项断言 ——
+	# 2026-12 上游把独立 luci-app-honk 并入本仓库后，honk 只经由本插件进入固件。
+	CORE=0
+	if grep -qx 'CONFIG_DAEU_WITH_HONK=y' ./.config; then
+		CORE=$((CORE + 1))
+		need_pkg_dir honk
+		need_symbol CONFIG_PACKAGE_honk "honk 内核被选中但包未导入：fetch-packages-daeuniverse.sh 是否取回 honk/" honk
+		[ -x ./package/honk/build_honk_core.sh ] \
+			|| die "package/honk/build_honk_core.sh 缺失或不可执行：build-honk-prebuilt.sh 的编译入口失效"
+		forbid_symbol CONFIG_HONK_USE_VMLINUX_BTF \
+			"目标源码树没有 vmlinux-btf 包，honk 必须选内核 BTF"
+	fi
+	if grep -qx 'CONFIG_DAEU_WITH_DAE=y' ./.config; then
+		CORE=$((CORE + 1))
+		need_pkg_dir dae
+		need_symbol CONFIG_PACKAGE_dae "dae 内核被选中但包未导入" dae
+		[ -x ./package/dae/build_dae_core.sh ] \
+			|| die "package/dae/build_dae_core.sh 缺失或不可执行：build-dae-prebuilt.sh 的预编译入口失效"
+		forbid_symbol CONFIG_DAE_USE_VMLINUX_BTF \
+			"immortalwrt 主树与 packages feed 都没有 vmlinux-btf 包，dae 会被静默丢弃；必须选内核 BTF"
+	fi
+	[ "$CORE" -ge 1 ] \
+		|| die "DAEU_WITH_HONK 与 DAEU_WITH_DAE 都没开：luci-app-daeuniverse 没有内核可跑"
 	#
 	# 刻意不断言 KERNEL_KPROBE_EVENTS / KERNEL_DEBUG_INFO_BTF_MODULES：这两个在
 	# Kconfig 里没有 prompt（分别是 `default y if KERNEL_KPROBES` 与 `def_bool y`
@@ -211,18 +229,7 @@ daeuniverse)
 	forbid_symbol CONFIG_KERNEL_DEBUG_INFO_REDUCED \
 		"与 BTF 互斥：dae 的 CO-RE 将无法工作，请确认配置层写了 '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set'"
 
-	# BTF choice 必须落在内核 BTF：落到 vmlinux-btf 会依赖一个不存在的包
-	forbid_symbol CONFIG_DAE_USE_VMLINUX_BTF \
-		"immortalwrt 主树与 packages feed 都没有 vmlinux-btf 包，dae 会被静默丢弃；必须选内核 BTF"
-
-	# honk 侧必须确实关掉：DAEU_WITH_HONK 留着 y 会给未导入的 honk 包加依赖
-	forbid_symbol CONFIG_DAEU_WITH_HONK \
-		"luci-app-daeuniverse 会依赖未导入的 honk 包，apk 解析失败"
-	if [ -d ./package/honk ]; then
-		echo "::warning::package/honk 存在：daeuniverse 的 honk 与本仓库既有 honk 链可能撞名，请确认只有一路被导入"
-	fi
-
-	echo "luci-app-daeuniverse + dae 已就位且已被 .config 选中；内核 BTF / eBPF 前提齐备；BTF choice 落在内核 BTF"
+	echo "luci-app-daeuniverse 已就位且已被 .config 选中；内核 BTF / eBPF 前提齐备；已选内核数 = ${CORE}"
 	;;
 
 online-upgrade)

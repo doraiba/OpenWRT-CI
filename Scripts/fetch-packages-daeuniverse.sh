@@ -3,7 +3,7 @@
 # =============================================================================
 # fetch-packages-daeuniverse.sh — 把 QiuSimons/luci-app-daeuniverse 的包骨架放进 package/
 #
-# 与仓库既有取包脚本（fetch-packages-honk.sh / fetch-packages-online-upgrade.sh）同一套边界：
+# 与仓库既有取包脚本（fetch-packages-online-upgrade.sh 等）同一套边界：
 #   - 本脚本只负责「取包 + 清理冲突 + 补齐可执行位」，不安装任何工具链；
 #   - dae-core（Go + eBPF）由 Scripts/build-dae-prebuilt.sh 在 runner 侧
 #     预编译，产物落到 package/dae/files/dae.bin + .stamp；
@@ -91,20 +91,35 @@ done
 # ===========================================================================
 # 2) 落地包骨架
 # ===========================================================================
-# 只取 dae 与 luci-app-daeuniverse 两个包，**不取上游的 honk/**：
-# 本仓库已有独立的 honk 链（Scripts/fetch-packages-honk.sh 从 QiuSimons/luci-app-honk
-# 取包 + build-honk-prebuilt.sh 源码编译），两个源都叫 honk，同时导入必然
-# 撞名。且自用配置已显式关闭 honk（CONFIG_PACKAGE_honk=n），daeuniverse 的
-# luci 壳通过 DAEU_WITH_HONK 条件依赖 honk，不导入即不会拉入。
-rm -rf "$PWD/dae" "$PWD/luci-app-daeuniverse"
+# 取 dae / honk / luci-app-daeuniverse 三个包。
+#
+# 2026-12 上游改版：原独立仓库 QiuSimons/luci-app-honk 已并入本仓库，仓库根
+# 只剩 dae / honk / luci-app-daeuniverse 三个目录，**独立的 luci-app-honk
+# 前端不再存在**（旧的 honk_* tag 也已删除）。因此 honk 必须从这里一起取：
+# Scripts/fetch-packages-honk.sh 那条独立链路随之失效（脚本留着但不再调用，
+# WRT-CORE 已删掉对应导入步骤）。
+#
+# honk 的 core 仍由 Scripts/build-honk-prebuilt.sh 在 runner 侧源码编译
+# （WRT-CORE 的「预编译全部 Rust 后端」第 ⑤ 段按 package/honk 与
+# CONFIG_PACKAGE_honk=y 自行触发），本脚本只负责让包骨架就位。
+rm -rf "$PWD/dae" "$PWD/luci-app-daeuniverse" "$PWD/honk"
 cp -a "$WORK/dae" "$PWD/dae"
 cp -a "$WORK/luci-app-daeuniverse" "$PWD/luci-app-daeuniverse"
+if [ -d "$WORK/honk" ]; then
+	cp -a "$WORK/honk" "$PWD/honk"
+	say "honk 包骨架已就位：$(cd "$PWD/honk" && ls | tr '\n' ' ')"
+else
+	warn "上游仓库里没有 honk/ 目录：luci-app-daeuniverse 一旦启用 DAEU_WITH_HONK 会依赖未导入的包"
+fi
 
 # 上游 .gitignore 忽略 *.bin / *.bin.stamp，正常 clone 不会带预编译产物；
 # 这里仍显式清一次，防止从 Release tarball 或其他渠道取包时混入旧产物 ——
 # build_dae_core.sh --if-needed 会把「无 stamp 的 bin」当成预编译直接采用，
 # 一旦混入 aarch64_generic 的旧 core，Cortex-A53 上 apk 直接拒装。
 rm -f "$PWD/dae/files/dae.bin" "$PWD/dae/files/dae.bin.stamp"
+# honk 同理：上游 .gitignore 忽略 files/honk-core.bin，但 Release tarball 或
+# 其他渠道可能混入 aarch64_generic 的旧 core，必须清掉后由预编译步骤重新生成。
+rm -f "$PWD/honk/files/honk-core.bin" "$PWD/honk/files/honk-core.bin.stamp"
 
 # ===========================================================================
 # 3) 可执行位 + 行尾
@@ -128,7 +143,7 @@ done
 # 步骤（那一步只覆盖源码树顶层三级的 txt/sh，且执行在取包之前），必须就地转换。
 # 只处理文本文件：含 NUL 字节的（doona 面板的 webp / 字体等）跳过，避免 sed
 # 破坏二进制。
-mapfile -t ALL_FILES < <(find "$PWD/dae" "$PWD/luci-app-daeuniverse" -type f 2>/dev/null)
+mapfile -t ALL_FILES < <(find "$PWD/dae" "$PWD/luci-app-daeuniverse" "$PWD/honk" -type f 2>/dev/null)
 TXT_FILES=()
 for F in "${ALL_FILES[@]}"; do
 	ORIG_LEN=$(wc -c < "$F")
@@ -158,6 +173,12 @@ say "行尾复核通过：${#TXT_FILES[@]} 个文本文件均为 LF"
 [ -f "$PWD/luci-app-daeuniverse/Makefile" ] || die "luci-app-daeuniverse/Makefile 不存在"
 [ -e "$PWD/dae/files/dae.bin" ] && die "dae/files/dae.bin 不应存在：必须由 build-dae-prebuilt.sh 生成"
 [ -e "$PWD/dae/files/dae.bin.stamp" ] && die "dae.bin.stamp 不应存在：必须由 build-dae-prebuilt.sh 生成"
+if [ -d "$PWD/honk" ]; then
+	[ -f "$PWD/honk/Makefile" ] || die "honk/Makefile 不存在"
+	[ -x "$PWD/honk/build_honk_core.sh" ] || die "honk/build_honk_core.sh 不存在或不可执行：build-honk-prebuilt.sh 的编译入口失效"
+	[ -f "$PWD/honk/honk_toolchain.sh" ] || die "honk/honk_toolchain.sh 不存在：无法解析 Zig / bpf-linker pins"
+	[ -e "$PWD/honk/files/honk-core.bin" ] && die "honk/files/honk-core.bin 不应存在：必须由 build-honk-prebuilt.sh 生成"
+fi
 
 # dae 的 Makefile 走 include $(INCLUDE_DIR)/package.mk（不依赖 luci.mk），
 # luci-app-daeuniverse 走 feeds/luci/luci.mk —— 后者必须晚于 feeds install，
