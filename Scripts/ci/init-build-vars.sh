@@ -57,7 +57,7 @@ config_enables() {
 }
 for pair in \
 	"luci-app-taygedo:WRT_TAYGEDO" \
-	"luci-app-honk:WRT_HONK" \
+	"honk:WRT_HONK" \
 	"luci-app-daeuniverse:WRT_DAEUNIVERSE"; do
 	pkg="${pair%%:*}"
 	var="${pair##*:}"

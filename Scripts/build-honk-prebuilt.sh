@@ -198,14 +198,40 @@ rustup target list --installed 2>/dev/null | grep -qx "$TRIPLE" \
 ensure_apt_deps
 
 # ===========================================================================
-# 3) Zig（honk 上游 release.yml 的 setup-zig 版本；用于 musl 静态链接）
+# 3) Zig（上游不再 pin 版本；用于 musl 静态链接）
 # ===========================================================================
-if [ ! -x "${ZIG_DIR}/zig" ] || [ "$("${ZIG_DIR}/zig" version 2>/dev/null || true)" != "$ZIG_VERSION" ]; then
-	say "安装 Zig ${ZIG_VERSION}"
-	ZIG_JSON="$(mktemp)"
+# 上游 honk 在 2026-11-27 去掉了 Zig 版本 pin（QiuSimons/luci-app-honk
+# 6631578 "drop the Zig version pin"）：honk_toolchain.sh 现在固定输出
+# ZIG_VERSION=latest。而 ziglang 的 index.json 只有 "master"（nightly）
+# 和各版本号，没有 "latest" 键 —— 拿它当下标会 KeyError: 'latest'，
+# 后面兜底拼出的 .../download/latest/... 也必然 404（2026-12-15 构建失败
+# 即此因）。语义按上游 README 是「取最新发行版」→ 版本号键里最大的稳定版
+# （不按 JSON 键序取，免得排序变了；"master" 是 nightly，跳过）。
+# 解析放在版本比对之前：ZIG_DIR 命中缓存时才能跳过下载。
+ZIG_JSON="$(mktemp)"
+if [ "$ZIG_VERSION" = "latest" ]; then
 	curl -fsSL --retry 5 --retry-all-errors --max-time 120 \
 		-o "$ZIG_JSON" https://ziglang.org/download/index.json \
 		|| die "Zig index.json 下载失败"
+	ZIG_VERSION="$(python3 - "$ZIG_JSON" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+vs = [k for k in d if re.fullmatch(r"\d+\.\d+\.\d+", k)]
+if not vs:
+    sys.exit(1)
+print(max(vs, key=lambda v: tuple(int(x) for x in v.split("."))))
+PY
+)" || die "无法从 Zig index.json 解析最新稳定版（键名结构变了？）"
+	[ -n "$ZIG_VERSION" ] || die "无法从 Zig index.json 解析最新稳定版（键名结构变了？）"
+	say "Zig latest → 稳定版 ${ZIG_VERSION}"
+fi
+
+if [ ! -x "${ZIG_DIR}/zig" ] || [ "$("${ZIG_DIR}/zig" version 2>/dev/null || true)" != "$ZIG_VERSION" ]; then
+	say "安装 Zig ${ZIG_VERSION}"
+	[ -s "$ZIG_JSON" ] || curl -fsSL --retry 5 --retry-all-errors --max-time 120 \
+		-o "$ZIG_JSON" https://ziglang.org/download/index.json \
+		|| die "Zig index.json 下载失败"
+
 	ZIG_URL="$(python3 - "$ZIG_JSON" "$ZIG_VERSION" <<'PY' || true
 import json,sys
 d=json.load(open(sys.argv[1]))
@@ -241,6 +267,7 @@ PY
 		|| die "Zig 解包失败"
 	rm -rf "$ZIG_TMP"
 fi
+rm -f "$ZIG_JSON"
 [ -x "${ZIG_DIR}/zig" ] || die "${ZIG_DIR}/zig 不存在"
 # build_honk_core.sh 会把 $HOME/.cargo/bin 放到 PATH 最前；给 zig 建个链接，
 # 避免 runner 上同名 zig 抢占版本。
