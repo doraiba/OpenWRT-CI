@@ -77,8 +77,7 @@ UPDATE_PACKAGE "aurora" "eamonxg/luci-theme-aurora" "master"
 UPDATE_PACKAGE "aurora-config" "eamonxg/luci-app-aurora-config" "master"
 UPDATE_PACKAGE "vantage" "anothaDev/luci-theme-vantage" "main"
 
-UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
-UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
+# 透明代理：本脚本不取，honk 由 Scripts/fetch-packages-daeuniverse.sh 负责。
 UPDATE_PACKAGE "openclash" "vernesong/OpenClash" "dev" "pkg"
 UPDATE_PACKAGE "passwall" "Openwrt-Passwall/openwrt-passwall" "main" "pkg"
 UPDATE_PACKAGE "passwall2" "Openwrt-Passwall/openwrt-passwall2" "main" "pkg"
@@ -217,18 +216,9 @@ if [ "$MT_MODE" = "MT5700M" ]; then
 fi
 UPDATE_PACKAGE "quickfile" "sbwml/luci-app-quickfile" "main"
 UPDATE_PACKAGE "timecontrol" "sirpdboy/luci-app-timecontrol" "main"
-UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac miniupnpd sing-box luci-app-timewol luci-app-upnp luci-app-wolplus luci-app-wolultra"
-
-# ===== luci-app-homeproxy：切换到自用源 LianXia233/packages =====
-# 该仓库是 VIKINGYFY/packages 的 fork，在 homeproxy 上维护了自用定制
-# （订阅节点域名优先使用机场 DoH、失败回落国内 DoH、DNS 地址解析加固等），
-# 当前版本 20261121-r2。viking 组仍整体克隆在 ./packages 下提供 sing-box 等
-# 其余包，因此先剔除该克隆里的同名包（避免两个源同时提供 luci-app-homeproxy），
-# 再用 sub 模式单独取包放到 package/ 根目录（Handles.sh 的 homeproxy 资源预置
-# 与 ucode 修复均按根目录的 luci-app-homeproxy* 查找）。
-# 依赖 sing-box (>=1.15.0_alpha13-r2) 仍由 viking 组提供，版本正好一致。
-rm -rf ./packages/luci-app-homeproxy
-UPDATE_PACKAGE "luci-app-homeproxy" "LianXia233/packages" "main" "sub" "" "luci-app-homeproxy"
+# sing-box 已从清单移除：它只服务 homeproxy，而 homeproxy 已被 honk 替换
+# （honk 自带核心，不用 sing-box）。留着会白编一个 ~30MB 的二进制进固件。
+UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "axonhub gecoosac miniupnpd luci-app-timewol luci-app-upnp luci-app-wolplus luci-app-wolultra"
 
 # ===== sing-box 过时补丁清理（2026-09-24 四机型全灭根因）=====
 # VIKINGYFY/packages 的 sing-box 自带 patches/100-fix-dns-tcp-close.patch，它是针对
@@ -578,11 +568,13 @@ FIX_H5000M_NETMODE_SRC
 #      但内核 BTF / kmod 依赖必须先在镜像里，离线 add 的失败面太大；
 #   3. 上游 breeze303 资产停在旧版本，与 QiuSimons 正在维护的
 #      luci-app-honk 已经分叉。
-# 现行方案：Scripts/fetch-packages-honk.sh 把 honk / luci-app-honk 作为正常包
-# 导入 package/，并清掉上游 aarch64_generic 预编译 core；build-honk-prebuilt.sh
-# 在 runner 侧用 rustup 官方 Rust SDK 源码交叉编译 honk-core，产物架构跟随
-# target（H5000M 为 aarch64_cortex-a53），由 defconfig + apk/opkg 在构建期
-# 解析全部依赖。
+# 现行方案：honk 与 dae / luci-app-daeuniverse 一起由
+# Scripts/fetch-packages-daeuniverse.sh 取回（2026-12 上游把独立仓库
+# QiuSimons/luci-app-honk 并入 luci-app-daeuniverse，独立的 luci-app-honk
+# 前端已不存在，本文件里原先的 fetch-packages-honk.sh 链路随之停用）；
+# build-honk-prebuilt.sh 在 runner 侧用 rustup 官方 Rust SDK 源码交叉编译
+# honk-core，产物架构跟随 target（H5000M 为 aarch64_cortex-a53），
+# 由 defconfig + apk/opkg 在构建期解析全部依赖。
 
 #更新软件包版本
 UPDATE_VERSION() {

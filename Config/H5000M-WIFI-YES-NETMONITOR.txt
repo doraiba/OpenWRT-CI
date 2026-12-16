@@ -92,101 +92,83 @@ CONFIG_PACKAGE_ca-bundle=y
 # bandix-plus 开机 bind 失败、进入 procd crash loop。改完再取消下面这行的注释。
 #CONFIG_PACKAGE_luci-app-taygedo=y
 
-# ===== luci-app-honk：eBPF 透明代理（已禁用）=====
-#
-# 2026-11-18 禁用整条 honk 链。原先 honk-core 的 BPF CO-RE 需要内核 BTF，
-# 会把 tools/dwarves（pahole）和 kernel DEBUG_INFO/BTF 拉入关键路径；
-# 实测完整构建 2h27m54。关闭后 H5000M 不再安装/编译 honk。
-#
-# 主包与 honk-only 数据依赖显式置 n：
-CONFIG_PACKAGE_honk=n
-CONFIG_PACKAGE_luci-app-honk=n
-CONFIG_PACKAGE_luci-i18n-honk-zh-cn=n
-#
-# 脚本与 workflow 分支保留但休眠：WRT-CORE 只有在配置出现
-# CONFIG_PACKAGE_luci-app-honk=y 时才导入包并跑 Rust 预编译。
-# 恢复时把上述 =n 改回 =y；参数见 commit 1a2e541。
-#
-# ⚠️ 注意：下方 daeuniverse 段需要 v2ray-geoip / v2ray-geosite（dae 的
-# 硬依赖），故这两个包不再随 honk 一起置 n —— 它们由 dae 段显式选中。
-# kmod-sched-core / kmod-sched-bpf / kmod-veth / ca-bundle 同理。
-#
-# 内核 BTF 也不再关闭：dae 的 CO-RE 必须要它（见下方 daeuniverse 段）。
-
-# ===== luci-app-daeuniverse：DAE Universe（dae 核心，自用）=====
+# ===== 透明代理：honk（eBPF，经 luci-app-daeuniverse 前端）=====
 #
 # 包来源：https://github.com/QiuSimons/luci-app-daeuniverse（分支 master）。
-# 仓库内含三个包：dae / honk / luci-app-daeuniverse。本配置只启用
-# luci-app-daeuniverse + dae，**不启用 honk**（honk 已在上面整条禁用，
-# 且本仓库另有 QiuSimons/luci-app-honk 的独立取包链，两个源都叫 honk，
-# 同时导入必然撞名）。
+# 仓库内含三个包：dae / honk / luci-app-daeuniverse。
 #
-# 构成：
+# ⚠️ 2026-12 上游改版：原来的独立仓库 QiuSimons/luci-app-honk 已并入本仓库，
+# 独立的 luci-app-honk 前端**不再存在**（仓库根只剩 dae / honk /
+# luci-app-daeuniverse 三个目录，旧的 honk_* tag 也已删除）。
+# 因此 honk 只能走「luci-app-daeuniverse 前端 + honk 内核」这条路：
 #   - luci-app-daeuniverse —— LuCI 界面 + /etc/init.d/daeuniverse 服务脚本
-#     + 98-daeuniverse 热插拔 + RPCD ucode 后端 + Doona 面板静态资源。
-#     LUCI_PKGARCH=all，纯文本架构，无编译。
-#   - dae —— /usr/bin/dae，olicesx/dae 的 kdae 分支。**Go + eBPF** 实现，
-#     本仓库不走 buildroot 内编译：Scripts/build-dae-prebuilt.sh 在 runner 侧
-#     预编译 dae.bin，Build/Compile 的 build_dae_core.sh --if-needed 见到
-#     同 target 的 stamp 直接跳过打包。
+#     + 98-daeuniverse 热插拔 + RPCD ucode 后端 + Doona 面板静态资源；
+#     两个内核共用同一套 UCI 配置，用 DAEU_WITH_HONK / DAEU_WITH_DAE 二选一。
+#   - honk —— /usr/bin/honk-core，Rust + eBPF（dae 语法兼容）。
+#     本仓库不走 buildroot 内编译：Scripts/ci/prebuild-rust-backends.sh 第 ⑤ 段
+#     调 Scripts/build-honk-prebuilt.sh，在 runner 侧用 rustup 官方 Rust SDK
+#     + Zig + bpf-linker 交叉编译，产物落 package/honk/files/honk-core.bin；
+#     Build/Compile 的 build_honk_core.sh --if-needed 见到同 target 的 stamp
+#     直接跳过 —— 不触发 buildroot 的 rust/host。
+#     包骨架由 Scripts/fetch-packages-daeuniverse.sh 与 dae / luci 壳一起取。
 #
-# 为什么不选 DAE_USE_VMLINUX_BTF：已核实 immortalwrt 主树、packages feed
-# 与 openwrt/packages **都不存在 vmlinux-btf 这个包**，dae 的 BTF choice 若落到
-# 该分支，依赖一个不存在的包 → defconfig 阶段 dae 被静默丢弃，
-# 表现为「编译全绿、固件里没有 dae」。因此必须走内核 BTF。
-# ⏸ 2026-12-06 暂时取消 luci-app-daeuniverse 编译（实机已改用外置 honk/dae
-# 配置，等上游修复后再恢复）。恢复方式：把下面四项改回 =y。
-# CONFIG_PACKAGE_luci-app-daeuniverse is not set
-# CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn is not set
+# 为什么只启用 honk、不启用 dae：两者共用同一套 UCI 与服务，同时装只是多一份
+# Go 二进制与一次额外的 Go + eBPF 预编译；自用只需要一个内核。
+# 若要换回 dae：DAEU_WITH_HONK 置 n、DAEU_WITH_DAE 置 y、CONFIG_PACKAGE_dae=y，
+# 其余 honk 依赖与 BTF 段可原样保留（dae 同样要 BTF）。
+#
+# 内核 BTF 是 honk-core 的硬前提（CO-RE 启动时读 /sys/kernel/btf/vmlinux）：
+#   KERNEL_DEBUG_INFO_BTF 的 Kconfig 是
+#     depends on KERNEL_DEBUG_INFO && !KERNEL_DEBUG_INFO_REDUCED
+#   所以 DEBUG_INFO=y、BTF=y、REDUCED 显式关掉三者必须同时成立，否则 BTF 被
+#   Kconfig 判为不可选，honk 的 BTF choice 落到 HONK_USE_VMLINUX_BTF —— 依赖
+#   一个不存在的 vmlinux-btf 包（immortalwrt 主树与 packages feed 都没有），
+#   defconfig 阶段直接静默丢包，表现为「编译全绿、固件里没有 honk」。
+#   代价：内核镜像多约 4.0MB（设备实测 /sys/kernel/btf/vmlinux = 4,172,770B），
+#   且 KERNEL_DEBUG_INFO_BTF `select DWARVES` 把 pahole 拉进构建关键路径，
+#   整轮构建明显变长（历史上开 honk 时实测 2h27m54）。
+CONFIG_PACKAGE_luci-app-daeuniverse=y
+CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn=y
+CONFIG_PACKAGE_honk=y
+CONFIG_DAEU_WITH_HONK=y
+# dae 内核关闭：DAEU_WITH_DAE 关掉后 dae 不会被条件依赖拉入，
+# CONFIG_PACKAGE_dae=n 只是防止别的配置层把它打开。
 # CONFIG_DAEU_WITH_DAE is not set
-# 不导入上游的 honk 包（见上），故 DAEU_WITH_HONK 必须关掉：
-# luci-app-daeuniverse 的 LUCI_DEPENDS 是 +DAEU_WITH_HONK:honk，
-# 留着 y 会给一个未导入的包加依赖，apk 解析直接失败。
-# CONFIG_DAEU_WITH_HONK is not set
-
-# dae 主包随插件一起暂停编译；恢复插件时一并改回 =y
 # CONFIG_PACKAGE_dae is not set
 
-# ----- dae 的运行期依赖（按 dae/Makefile 的 DEPENDS 逐项显式选中）-----
-# 做法与 NetWiz / netmonitor 配置一致：依赖只靠 DEPENDS 隐式解析时，
-# 一旦上游调整打包或某依赖在别的配置层被置 =n，make defconfig 后会缺功能组件。
-#   +ca-bundle                     —— 上面 taygedo 段已选中
-#   +kmod-sched-core +kmod-sched-bpf +kmod-veth
-#   +v2ray-geoip +v2ray-geosite    —— feed 的 net/v2ray-geodata 提供
-CONFIG_PACKAGE_kmod-sched-core=y
-CONFIG_PACKAGE_kmod-sched-bpf=y
-CONFIG_PACKAGE_kmod-veth=y
-CONFIG_PACKAGE_v2ray-geoip=y
-CONFIG_PACKAGE_v2ray-geosite=y
-# luci-app-daeuniverse 的 LUCI_DEPENDS 含 +unzip（Doona 面板下载脚本用）
-CONFIG_PACKAGE_unzip=y
-
-# ----- 内核侧：dae 的 eBPF CO-RE 硬前提 -----
-# dae/Makefile 的 description 明确要求：
-#   CONFIG_KERNEL_CGROUP_BPF / CONFIG_KERNEL_BPF_EVENTS /
-#   CONFIG_KERNEL_KPROBES / CONFIG_KERNEL_KPROBE_EVENTS /
-#   CONFIG_KERNEL_DEBUG_INFO_BTF（或选 DAE_USE_VMLINUX_BTF，但该包不存在）
-#
-# KERNEL_DEBUG_INFO_BTF 的 Kconfig 约束（config/Config-kernel.in）：
-#   depends on KERNEL_DEBUG_INFO && !KERNEL_DEBUG_INFO_REDUCED
-#   select DWARVES
-# 即三者必须同时成立：DEBUG_INFO=y、BTF=y、REDUCED 显式关掉。
-# 只写 BTF=y 而不关 REDUCED 的话，BTF 会被 Kconfig 判为不可选，
-# dae 的 BTF choice 随即落到 vmlinux-btf 分支 → 依赖不存在的包 → 静默丢包。
 CONFIG_KERNEL_DEBUG_INFO=y
 CONFIG_KERNEL_DEBUG_INFO_BTF=y
 # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
-# BTF 打开后 KERNEL_BPF_EVENTS 默认 y（default y if KERNEL_DEBUG_INFO_BTF），
-# 这里仍显式选中；BPF_EVENTS 会 select KERNEL_KPROBES。
+
+# ----- honk 的运行期依赖（按 honk/Makefile 的 DEPENDS 逐项显式选中）-----
+# 只靠隐式解析时，一旦某依赖在别的配置层被置 =n，make defconfig 后会静默
+# 缺件，而固件编译仍然全绿 —— 表现为设备上 honk 起不来或 geoip 规则不生效。
+#   +ca-bundle                       —— 上面 taygedo 段已选中，不重复声明
+#   +kmod-sched-core / +kmod-sched-bpf —— eBPF 程序加载与 tc 分类
+#   +kmod-nft-queue                  —— honk 的 nft 队列出站
+#   +kmod-veth                       —— kiri 段已选中（容器 veth 对），不重复声明
+#   +v2ray-geoip / +v2ray-geosite    —— geoip: / geosite: 规则要靠这两份 .dat
+#   +unzip                           —— luci-app-daeuniverse（Doona 面板解包）
+#   +rpcd-mod-ucode                  —— 上面 kiri 段已选中，不重复声明
+#   +jsonfilter                      —— honk.init 用 ubus 状态解析 DNS 时调用
+CONFIG_PACKAGE_kmod-sched-core=y
+CONFIG_PACKAGE_kmod-sched-bpf=y
+CONFIG_PACKAGE_kmod-nft-queue=y
+CONFIG_PACKAGE_v2ray-geoip=y
+CONFIG_PACKAGE_v2ray-geosite=y
+CONFIG_PACKAGE_unzip=y
+CONFIG_PACKAGE_jsonfilter=y
+
+# ----- 内核侧：honk 的 eBPF CO-RE 观察类符号（与上面的 BTF 段配套）-----
+# 这三个只保留观察/挂载能力，体积影响可忽略（合计几十 KB）：
+#   KERNEL_BPF_EVENTS 会 select KERNEL_KPROBES，但 BTF 关闭时它不再默认 y，
+#   所以仍显式选中，避免别的配置层改动后掉下去。
+# 刻意不写 KERNEL_KPROBE_EVENTS / KERNEL_DEBUG_INFO_BTF_MODULES：这两个在
+# Kconfig 里没有 prompt（分别是 `default y if KERNEL_KPROBES` 与 `def_bool y`
+# + depends on BTF），手写进 .config 会被 kconfig 忽略甚至告警。
 CONFIG_KERNEL_BPF_EVENTS=y
 CONFIG_KERNEL_KPROBES=y
 CONFIG_KERNEL_CGROUP_BPF=y
-#
-# 以下两个符号在 Kconfig 里**没有 prompt**（自动推导），刻意不写：
-#   KERNEL_KPROBE_EVENTS        —— `bool` + `default y if KERNEL_KPROBES`
-#   KERNEL_DEBUG_INFO_BTF_MODULES —— `def_bool y` + `depends on KERNEL_DEBUG_INFO_BTF`
-# 手写无 prompt 的符号进 .config 会被 kconfig 忽略甚至告警；
-# 它们已分别由上面的 KPROBES / BTF 保证为 y。
 
 # ===== H5000M 机型专属插件（Bandix Plus / OpenAppFilter）=====
 # 原独立层 Config/H5000M-EXTRA.txt 已并入本自用配置（本仓库只维护自用变体）。
