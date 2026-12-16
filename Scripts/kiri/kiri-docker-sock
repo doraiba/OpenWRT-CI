@@ -1,0 +1,64 @@
+#!/bin/sh /etc/rc.common
+# 让「裸 docker」可用，并保证完整版 kiri 自带的 buildx 有可用的 builder。
+#
+# 1) socket 兼容软链：
+#   kiri 引擎的 socket 在 /run/kiri/docker.sock，而 docker CLI 默认连
+#   /var/run/docker.sock。kiri 的 `kiri xxx` 包装层与上游 /usr/bin/docker
+#   wrapper 会自己注入 DOCKER_HOST，但第三方应用、脚本、直接连 socket 的
+#   SDK/curl 不认这些，只看默认路径。所以这里建：
+#     /var/run/docker.sock -> /run/kiri/docker.sock
+#
+#   为什么必须是开机服务而不是 uci-defaults：
+#     /var 在 OpenWrt 上是 /tmp 的软链（/var/run 即 /tmp/run），属 tmpfs，
+#     每次重启都会清空，软链必须重建。uci-defaults 只跑一次，重启后就没了。
+#
+# 2) buildx builder（kiri 完整版内置 docker-buildx 插件）：
+#   上游的 buildx 配置由桌面窗口或 `kiri build-with kiri` 建立。无桌面环境
+#   时如果只装了 buildx 而没有 kiri-build builder，buildx 会退到引擎的
+#   docker-driver builder，而 kiri 不提供 BuildKit gRPC 接口，结果 Docker
+#   29 下 `docker build` / `docker compose build` 直接失败（上游 docker.rs
+#   注释明确写了这一点）。这里在后台等引擎 socket 出现后执行一次
+#   `kiri build-with kiri`，生成 builder 配置；已存在则跳过。
+#
+# START=96：kiri 是 S95，排在引擎之后。软链本身不要求目标已存在；buildx
+# builder 初始化放在后台子进程里，最多等 30 秒 socket，不阻塞开机。
+START=96
+
+ensure_buildx_builder() {
+	[ -x /usr/bin/kiri ] || return 0
+	[ -f /usr/libexec/kiri/cli-plugins/docker-buildx ] || return 0
+	[ -f /root/.docker/buildx/instances/kiri-build ] && return 0
+
+	(
+		i=0
+		while [ ! -S /run/kiri/docker.sock ] && [ "$i" -lt 30 ]; do
+			sleep 1
+			i=$((i + 1))
+		done
+		[ -S /run/kiri/docker.sock ] || exit 0
+
+		if HOME=/root /usr/bin/kiri build-with kiri >/dev/null 2>&1; then
+			logger -t kiri "buildx builder kiri-build ready"
+		else
+			logger -t kiri "buildx builder setup failed; run 'kiri build-with kiri' manually"
+		fi
+	) >/dev/null 2>&1 &
+}
+
+start() {
+	# 完整版 kiri 自带 /usr/bin/docker wrapper；没有它说明包不完整，
+	# 此时也不存在需要兼容的 docker CLI。
+	[ -x /usr/bin/docker ] || return 0
+
+	mkdir -p /var/run 2>/dev/null
+
+	# 已存在就不动：kiri 自己的候选 socket 列表里也有 /var/run/docker.sock，
+	# 万一哪天上游自己也建了这个路径，不与它抢。
+	if [ ! -e /var/run/docker.sock ] && [ ! -L /var/run/docker.sock ]; then
+		if ln -s /run/kiri/docker.sock /var/run/docker.sock 2>/dev/null; then
+			logger -t kiri "docker CLI compat: /var/run/docker.sock -> /run/kiri/docker.sock"
+		fi
+	fi
+
+	ensure_buildx_builder
+}

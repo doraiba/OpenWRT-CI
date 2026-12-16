@@ -577,11 +577,81 @@ jobs:
 
           echo "luci-app-bandix-plus（含 bandix-plus 后端）/ OpenAppFilter 三件套已就位且已被 .config 选中"
 
+      # 上游已把 netmonitor 的断言（含 MT5700 一致性）收进
+      # Scripts/ci/verify-package-selected.sh；kiri 是本仓库的定制，
+      # 作为独立步骤内联紧随其后。
       - name: 校验 luci-app-netmonitor 已选中
         if: contains(env.WRT_CONFIG, 'NETMONITOR')
         working-directory: ./wrt
         run: bash "$GITHUB_WORKSPACE/Scripts/ci/verify-package-selected.sh" netmonitor
 
+      # 防回归：kiri 容器引擎（自用定制，上游通用层没有这两项）。
+      # 引擎走预编译静态二进制，不是源码编译，所以必须逐项断言 —— 任何一环
+      # 静默失败都会导致「编译全绿、固件里没有容器引擎」：
+      #   1) package/kiri 与 package/luci-app-kiri 都在（INSTALL_KIRI 执行成功）
+      #   2) kiri/local/ 下引擎二进制与完整版内置的 docker CLI/Compose/buildx 都解出来了
+      #   3) .config 选中前后端两个符号，且没有 feed 的 docker/docker-compose（会冲突）
+      #   4) fw4 forward 规则文件在位（容器出网全靠这 4 条 nft 规则）
+      #   5) podman 符号全部消失（防止换引擎后旧配置残留）
+      - name: 校验 kiri 已就位并选中（含预编译二进制与 fw4 规则）
+        if: contains(env.WRT_CONFIG, 'NETMONITOR')
+        run: |
+          cd ./wrt/
+
+          for d in package/kiri package/luci-app-kiri; do
+            [ -d "./$d" ] || {
+              echo "::error::$d 不存在：fetch-packages.sh 的 INSTALL_KIRI 未执行或 clone 失败"
+              exit 1
+            }
+          done
+
+          for b in kiri kiri-init kiri-forge; do
+            [ -x "./package/kiri/local/usr/bin/$b" ] || {
+              echo "::error::package/kiri/local/usr/bin/$b 缺失：kiri 完整版下载或解包失败"
+              ls -l ./package/kiri/local/usr/bin/ 2>/dev/null || echo "（目录不存在）"
+              exit 1
+            }
+          done
+
+          # 完整版内置的 docker CLI / wrapper / Compose / buildx 也必须解出来，
+          # 缺一个都会让「自带 Docker 工具箱」退化成残缺状态。
+          for f in usr/libexec/kiri/bin/docker usr/libexec/kiri/docker \
+                   usr/libexec/kiri/cli-plugins/docker-compose \
+                   usr/libexec/kiri/cli-plugins/docker-buildx; do
+            [ -f "./package/kiri/local/$f" ] || {
+              echo "::error::package/kiri/local/$f 缺失：kiri 完整版 deb 不完整或上游结构已变"
+              exit 1
+            }
+          done
+
+          # 内置 CLI 会占用 /usr/bin/docker 和 /usr/lib/docker/cli-plugins/*，
+          # 与 feed 的 docker / docker-compose 包文件冲突，必须保持未选中。
+          if grep -qE '^CONFIG_PACKAGE_(docker|docker-compose)=y' ./.config; then
+            echo "::error::.config 选中了 feed 的 docker / docker-compose，会与 kiri 内置 CLI 冲突"
+            grep -E '^CONFIG_PACKAGE_(docker|docker-compose)=' ./.config
+            exit 1
+          fi
+
+          [ -f ./package/kiri/files/nftables/chain-pre/forward/10-kiri.nft ] || {
+            echo "::error::fw4 forward 规则缺失：容器将从 LAN 出不去网"
+            exit 1
+          }
+
+          for sym in CONFIG_PACKAGE_kiri CONFIG_PACKAGE_luci-app-kiri; do
+            grep -qx "${sym}=y" ./.config || {
+              echo "::error::.config 未选中 ${sym}：包是否在 make defconfig 之前就位？"
+              grep -i 'kiri' ./.config || echo "（.config 中无任何 kiri 相关行）"
+              exit 1
+            }
+          done
+
+          if grep -q '^CONFIG_PACKAGE_podman=y' ./.config; then
+            echo "::error::.config 里仍有 podman，旧配置层未清干净"
+            grep -i 'podman' ./.config
+            exit 1
+          fi
+
+          echo "kiri（预编译二进制 + fw4 规则 + 前后端符号）已就位"
       - name: 校验 luci-app-taygedo 已选中
         if: env.WRT_TAYGEDO == 'true'
         working-directory: ./wrt
