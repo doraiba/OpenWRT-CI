@@ -1,0 +1,20 @@
+#!/bin/sh
+# 首次启动：把 kiri-datadir 挂载脚本登记为开机服务，并立即执行一次，
+# 让用户在 LuCI 里点「启用引擎」之前 data_root 就已经就位。
+#
+# kiri 包自带的 90-kiri 刻意什么都不做（上游注释：不要在 uci-defaults 里
+# 造 /mnt/kiri 这种假挂载）。本文件是自用定制，补的是 H5000M 没有独立数据盘
+# 这个现实差异，不是替上游做决定。
+#
+# 另补一条 UCI 一致性兜底：上游 load_cfg() 把缺失的 enabled 当 '0'（不起），
+# 而 settings_get() 把缺失当 '1'（UI 显示「已启用」）。选项被手工删掉时两处
+# 会互相矛盾 —— 这里只在键完全缺失时补 '1'，已有的用户选择一律不动。
+[ -n "$(uci -q get kiri.main.enabled)" ] || {
+	uci set kiri.main.enabled='1'
+	uci commit kiri
+}
+
+/etc/init.d/kiri-datadir enable
+/etc/init.d/kiri-datadir start
+
+exit 0

@@ -422,6 +422,15 @@ AP3000M|AP3000M-*)
 esac
 
 
+# Podman 容器网络首次启动初始化段已于 2026-12-13 移除：podman 被 kiri 替换。
+# 原段注入两条 uci-defaults（98-podman-network / 98-podman-storage），解决的是
+# netavark 缺 iptables 二进制、aardvark-dns 抢 10.88.0.1:53、graphroot 落在
+# tmpfs 三个问题 —— 这些全部是 podman/netavark 特有，kiri 不走这条路径：
+#   - 容器网络：包内 files/nftables/chain-pre/{forward,input}/10-kiri*.nft 直接
+#     写 fw4 规则，不需要运行时注入；
+#   - 存储：data_root 由包内 /etc/init.d/kiri-datadir bind 到 /overlay/kiri-data。
+# Scripts/podman/ 目录已随之删除。
+
 #H5000M 系列：风扇内核下限 + 站点相关注入
 # IPv6 前缀下发修复已于 2026-11-09 撤销：上游把根因修掉了 —— router-tool 不再写
 # network.lan.ip6class='wan6' 'local'，并新增 uci-defaults/90-router-tool-migrate
