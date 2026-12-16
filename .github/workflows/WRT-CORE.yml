@@ -317,9 +317,11 @@ jobs:
       # 符号，会被连依赖一起丢弃，结果是「编译全绿、固件里没有这个插件」。
       #
       # luci-app-netmonitor 的 Makefile include feeds/luci/luci.mk（走 LuCI
-      # feed 编译框架），故还必须晚于「更新 feeds 软件源」步骤。
+      # feed 编译框架），故还必须晚于「更新 feeds 软件源」步骤；当前位置已满足。
       #
       # 注：luci-app-taygedo 已从这里剥离，改由下方独立的配置驱动步骤导入。
+      # 本仓库不使用该插件，配置里不开启它；若要启用，需先把它默认的
+      # 0.0.0.0:8787 换掉 —— 与 luci-app-bandix-plus 的 API 端口相同。
       - name: 导入 luci-app-netmonitor（H5000M 自用变体）
         if: contains(env.WRT_CONFIG, 'NETMONITOR')
         run: |
@@ -530,6 +532,51 @@ jobs:
         if: contains(env.WRT_CONFIG, 'NETWIZ')
         working-directory: ./wrt
         run: bash "$GITHUB_WORKSPACE/Scripts/ci/verify-package-selected.sh" netwiz
+
+      # 防回归：H5000M 专属插件（Bandix Plus / OpenAppFilter）写在本自用配置内，
+      # 符号被误删或没进 .config 都不会报错，只会变成「编译全绿、固件里没有界面」，
+      # 因此在下载与编译之前硬断言。
+      - name: 校验 H5000M 专属插件（Bandix Plus / OpenAppFilter）已选中
+        if: contains(env.WRT_CONFIG, 'NETMONITOR')
+        run: |
+          cd ./wrt/
+
+          if [ ! -d ./package/luci-app-bandix-plus ]; then
+            echo "::error::package/luci-app-bandix-plus 不存在：fetch-packages.sh 的 H5000M 分支未执行或 clone 失败"
+            exit 1
+          fi
+
+          if ! grep -qx 'CONFIG_PACKAGE_luci-app-bandix-plus=y' ./.config; then
+            echo "::error::.config 未选中 luci-app-bandix-plus：自用配置里的专属插件段是否被删掉？"
+            grep -i 'bandix' ./.config || echo "（.config 中无任何 bandix 相关行）"
+            exit 1
+          fi
+
+          if ! grep -qx 'CONFIG_PACKAGE_bandix-plus=y' ./.config; then
+            echo "::error::.config 未选中 bandix-plus 后端：前端 LUCI_DEPENDS 未必能兜住后端，需显式选中"
+            grep -i 'bandix' ./.config || echo "（.config 中无任何 bandix 相关行）"
+            exit 1
+          fi
+
+          # OAF 是「三包同仓」，任何一环没选上都不报错，只会在设备上表现成
+          # 「菜单在、规则不生效」或「菜单都没有」，所以逐包断言。
+          for OAF_DIR in oaf open-app-filter luci-app-oaf; do
+            if [ ! -d "./package/$OAF_DIR" ]; then
+              echo "::error::package/$OAF_DIR 不存在：fetch-packages.sh 的 INSTALL_OPENAPPFILTER 未执行"
+              ls -d ./package/*oaf* ./package/*app-filter* 2>/dev/null || echo "（package/ 下无任何 oaf 相关目录）"
+              exit 1
+            fi
+          done
+
+          for OAF_SYM in kmod-oaf appfilter luci-app-oaf luci-i18n-oaf-zh-cn; do
+            if ! grep -qx "CONFIG_PACKAGE_${OAF_SYM}=y" ./.config; then
+              echo "::error::.config 未选中 $OAF_SYM：feeds 里的旧 open-app-filter 是否已清掉（Duplicate package name 会让整组符号被丢弃）？"
+              grep -i 'oaf\|appfilter' ./.config || echo "（.config 中无任何 oaf / appfilter 相关行）"
+              exit 1
+            fi
+          done
+
+          echo "luci-app-bandix-plus（含 bandix-plus 后端）/ OpenAppFilter 三件套已就位且已被 .config 选中"
 
       - name: 校验 luci-app-netmonitor 已选中
         if: contains(env.WRT_CONFIG, 'NETMONITOR')
