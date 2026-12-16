@@ -165,6 +165,129 @@ case "${WRT_CONFIG:-}" in
 H5000M*) INSTALL_OPENAPPFILTER ;;
 esac
 
+# ===== kiri 容器引擎（openwrt-kiri，仅 H5000M 自用配置）=====
+# 符号写在 Config/H5000M-WIFI-YES-NETMONITOR.txt；取包只在 WRT_CONFIG 含
+# NETMONITOR 时执行，其它机型 / 变体的 package/ 树里不会多出这两个包。
+#
+# 包来源：https://github.com/SSkong/openwrt-kiri
+#   kiri/          —— 引擎（procd 服务 / UCI 默认值 / daemon.json 生成器 / fw4 规则）
+#   luci-app-kiri/ —— LuCI JS 前端 + rpcd ucode 后端（纯文本，无编译）
+#
+# 引擎本体**不从源码编译**。上游 kiri/Makefile 声明 PKG_BUILD_DEPENDS:=rust/host，
+# 靠 cargo 交叉编译，首次构建 2~2.5 小时；这里改为下载 kiri 官方 release 的
+# statically linked aarch64 musl 完整版 deb（kiri 0.3.2，不是 kiri-lite）：
+#   /usr/bin/{kiri,kiri-init,kiri-forge}           引擎
+#   /usr/libexec/kiri/bin/docker                   上游配套 docker CLI（29.9.2）
+#   /usr/libexec/kiri/docker                       docker wrapper（注入 kiri socket）
+#   /usr/libexec/kiri/cli-plugins/{docker-compose,docker-buildx}
+#                                                  compose v5.8.0 / buildx v0.38.1
+# 不再额外依赖 OpenWrt feed 的 docker / docker-compose 包（上游内置版本更完整，
+# 且包含 feed 里没有的 buildx）。包定义与文件摆放见 Scripts/kiri/Makefile。
+#
+# 覆盖 Makefile 必须在 cp 之后：clone 下来的 kiri/Makefile 是上游的 rust 版本。
+INSTALL_KIRI() {
+	local VER="0.3.2"
+	local REPO="/tmp/openwrt-kiri-src"
+	local DEB="/tmp/kiri_${VER}_arm64.deb"
+	local EXTRACT="/tmp/kiri-extract"
+	local URL="https://github.com/libracoder/kiri/releases/download/v${VER}/kiri_${VER}_arm64.deb"
+	local SHA="35e452e16d2add3ef14de451c951790e4481a388f6fbbf58bfb082dd8c3d4612"
+
+	echo " "
+	echo "===== kiri ${VER}（完整版：预编译静态引擎 + 内置 docker CLI/Compose/buildx）====="
+
+	# 1) 取包骨架：上游两个包目录 + files/（init/config/ucode/nftables）
+	rm -rf "$REPO" ./kiri ./luci-app-kiri
+	git clone --depth=1 --single-branch --branch main \
+		https://github.com/SSkong/openwrt-kiri.git "$REPO"
+	cp -rf "$REPO/kiri" "$REPO/luci-app-kiri" ./
+	rm -rf "$REPO"
+
+	# 2) 换成预编译版包定义（上游那份会拉 rust/host）
+	cp -f "${SCRIPT_DIR}/kiri/Makefile" ./kiri/Makefile
+
+	# 2b) 打包时把 UCI 默认值 enabled '0' 改成 '1'
+	#     上游默认关闭引擎：服务虽然被 postinst enable 进 rc.d，但
+	#     /etc/init.d/kiri 的 start_service() 读到 enabled=0 就直接 return，
+	#     连日志都不留一行。结果是刷完固件后 LuCI 的 kiri 页面直接报
+	#     「引擎未运行：cannot connect to Kiri socket」，用户必须自己去
+	#     设置页勾一次启用 —— 本仓库既然已经用 kiri-datadir 把 data_root
+	#     准备成真实 f2fs 挂载点，就没有理由再默认关着。
+	#     改 conffile 而不是 uci-defaults：升级保留配置时用户的开关选择
+	#     不会被重新覆盖（uci-defaults 每次 sysupgrade 都会再跑一遍）。
+	sed -i "s/^\([[:space:]]*option[[:space:]]\{1,\}enabled[[:space:]]\{1,\}\)'0'/\1'1'/" \
+		./kiri/files/kiri.config
+	grep -q "option enabled '1'" ./kiri/files/kiri.config || {
+		echo "::error::kiri/files/kiri.config 里没有把 enabled 改成 1（上游文本可能已变）"
+		grep -n "enabled" ./kiri/files/kiri.config
+		exit 1
+	}
+	echo "kiri: 默认启用引擎（enabled '1'）"
+
+	# 3) 下载完整版 deb 并解包到 ./kiri/local/（Makefile 从这里 install）
+	rm -rf "$DEB" "$EXTRACT"
+	curl -fL --retry 3 --retry-delay 2 --max-time 600 -o "$DEB" "$URL"
+
+	local GOT
+	GOT=$(sha256sum "$DEB" | awk '{print $1}')
+	if [ "$GOT" != "$SHA" ]; then
+		echo "::error::kiri 完整版校验失败：期望 $SHA，实得 $GOT"
+		exit 1
+	fi
+
+	mkdir -p "$EXTRACT"
+	( cd "$EXTRACT" && ar x "$DEB" && \
+		if [ -f data.tar.zst ]; then \
+			tar --zstd -xf data.tar.zst || tar -I zstd -xf data.tar.zst; \
+		elif [ -f data.tar.xz ]; then \
+			tar -xJf data.tar.xz; \
+		else \
+			tar -xzf data.tar.gz; \
+		fi )
+	rm -rf ./kiri/local
+	mkdir -p ./kiri/local
+	cp -a "$EXTRACT/usr" ./kiri/local/
+	chmod +x ./kiri/local/usr/bin/kiri ./kiri/local/usr/bin/kiri-init ./kiri/local/usr/bin/kiri-forge \
+		./kiri/local/usr/libexec/kiri/bin/docker ./kiri/local/usr/libexec/kiri/docker \
+		./kiri/local/usr/libexec/kiri/cli-plugins/docker-compose \
+		./kiri/local/usr/libexec/kiri/cli-plugins/docker-buildx
+	rm -rf "$DEB" "$EXTRACT"
+
+	# 4) 自用定制脚本：data_root 的 bind 挂载（H5000M 没有独立数据盘）
+	mkdir -p ./kiri/local/etc/init.d ./kiri/local/etc/uci-defaults
+	cp -f "${SCRIPT_DIR}/kiri/kiri-datadir" ./kiri/local/etc/init.d/kiri-datadir
+	cp -f "${SCRIPT_DIR}/kiri/99-kiri-datadir" ./kiri/local/etc/uci-defaults/99-kiri-datadir
+	chmod 755 ./kiri/local/etc/init.d/kiri-datadir ./kiri/local/etc/uci-defaults/99-kiri-datadir
+
+	# 5) 自用定制脚本：socket 软链（/var/run/docker.sock 是 tmpfs，每次开机重建）
+	#    与 buildx builder 初始化。docker CLI 本身的 DOCKER_HOST 注入和自动补全
+	#    不在这里做：完整版自带 /usr/bin/docker wrapper（/usr/libexec/kiri/docker）。
+	mkdir -p ./kiri/local/etc/init.d
+	cp -f "${SCRIPT_DIR}/kiri/kiri-docker-sock" ./kiri/local/etc/init.d/kiri-docker-sock
+	chmod 755 ./kiri/local/etc/init.d/kiri-docker-sock
+
+	for b in kiri kiri-init kiri-forge; do
+		[ -x "./kiri/local/usr/bin/$b" ] || {
+			echo "::error::kiri 二进制 $b 未解出，预编译包会缺件"
+			exit 1
+		}
+	done
+	for f in usr/libexec/kiri/bin/docker usr/libexec/kiri/docker \
+		usr/libexec/kiri/cli-plugins/docker-compose usr/libexec/kiri/cli-plugins/docker-buildx; do
+		[ -f "./kiri/local/$f" ] || {
+			echo "::error::kiri 完整版缺少内置文件 $f（上游包结构可能已变）"
+			exit 1
+		}
+	done
+	echo "kiri: 完整版（引擎 + docker CLI/Compose/buildx）已就位（$(du -sh ./kiri/local | cut -f1)）"
+}
+
+case "${WRT_CONFIG:-}" in
+*NETMONITOR*)
+	INSTALL_KIRI
+	;;
+esac
+
 UPDATE_PACKAGE "ddns-go" "sirpdboy/luci-app-ddns-go" "main"
 UPDATE_PACKAGE "diskman" "sbwml/luci-app-diskman" "main"
 UPDATE_PACKAGE "diskmanager" "4IceG/luci-app-mini-diskmanager" "main"
