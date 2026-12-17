@@ -658,6 +658,67 @@ jobs:
           fi
 
           echo "kiri（预编译二进制 + fw4 规则 + 前后端符号）已就位"
+
+      # 防回归：Tailscale（组网，GENERAL 层全机型生效）。
+      # 无 if 条件，因为 tailscale 符号在通用层。要断言的是「包真的进了
+      # package/ 且被 defconfig 选中」—— fetch-packages.sh 的 clone 失败只打
+      # 日志不中断时，缺的包会被 defconfig 静默丢弃，编译全绿但固件没有。
+      # honk / daeuniverse 这一侧另由 verify-package-selected.sh 的 honk 与
+      # daeuniverse 两支断言（配置驱动）。
+      # 透明代理互斥不再做反向 grep：.config 全部由仓库内 Config/*.txt 拼出，
+      # 直接 grep 配置即知；把它写成断言反而变成「任何机型都不许用 homeproxy」，
+      # 将来某机型想用会被误杀。
+      - name: 校验 Tailscale 已就位并选中
+        run: |
+          cd ./wrt/
+
+          # 前端：feed（luci）自带的 luci-app-tailscale-community，feeds install 后
+          # 软链在 package/feeds/luci/ 下。原 asvow/luci-app-tailscale（clone 到
+          # package/luci-app-tailscale）已停止维护，不再取。
+          [ -d ./package/feeds/luci/luci-app-tailscale-community ] || {
+            echo "::error::package/feeds/luci/luci-app-tailscale-community 不存在：feeds install 未执行，或 luci feed 没有该包"
+            ls -d ./package/feeds/luci/*tailscale* 2>/dev/null || echo "（package/feeds/luci 下无 tailscale 相关目录）"
+            exit 1
+          }
+          if [ -d ./package/luci-app-tailscale ]; then
+            echo "::error::package/luci-app-tailscale 仍存在：fetch-packages.sh 不应再 clone asvow 前端（已停维护，且与 community 冲突）"
+            exit 1
+          fi
+
+          for sym in CONFIG_PACKAGE_tailscale CONFIG_PACKAGE_luci-app-tailscale-community \
+                     CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn; do
+            grep -qx "${sym}=y" ./.config || {
+              echo "::error::.config 未选中 ${sym}"
+              grep -iE 'tailscale' ./.config || echo "（.config 中无 tailscale 相关行）"
+              exit 1
+            }
+          done
+
+          # 旧 asvow 前端符号不得再出现在 .config
+          if grep -qE '^CONFIG_PACKAGE_(luci-app-tailscale|luci-i18n-tailscale-zh-cn)=y' ./.config; then
+            echo "::error::.config 仍选中 asvow 版 luci-app-tailscale，旧配置残留"
+            grep -E 'tailscale' ./.config
+            exit 1
+          fi
+
+          # 后端必须自行安装 /etc/init.d/tailscale 与 /etc/config/tailscale：
+          # community 前端不含这两个文件（只有 tailscale-settings）。原
+          # prepare-package-extras.sh 的 `sed -i '/\/files/d'`（给 asvow 前端让文件）
+          # 已撤销，这里正向断言两条安装行还在。
+          TS_MK=./package/feeds/packages/tailscale/Makefile
+          [ -f "$TS_MK" ] || {
+            echo "::error::$TS_MK 不存在：feeds install 未执行"
+            exit 1
+          }
+          for f in /etc/init.d/tailscale /etc/config/tailscale; do
+            grep -q "$f" "$TS_MK" || {
+              echo "::error::$TS_MK 缺少 $f 安装行：后端不得再让出 init.d/config（community 前端不提供）"
+              grep -n '/files' "$TS_MK" || true
+              exit 1
+            }
+          done
+
+          echo "Tailscale（feed community 前端 + 后端自带 init/config）已就位并选中"
       - name: 校验 luci-app-taygedo 已选中
         if: env.WRT_TAYGEDO == 'true'
         working-directory: ./wrt
