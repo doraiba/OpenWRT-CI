@@ -88,7 +88,19 @@ UPDATE_PACKAGE "passwall2" "Openwrt-Passwall/openwrt-passwall2" "main" "pkg"
 # buildroot 的 Build/Compile 只消费产物、不调 OpenWrt rust/host 编译 Rust。
 # 包本身仍由 defconfig + apk 解析依赖；不再走首启 APK 安装。
 
-UPDATE_PACKAGE "luci-app-tailscale" "asvow/luci-app-tailscale" "main"
+# ===== Tailscale 前端：改用 feed 自带的 luci-app-tailscale-community =====
+# （自用定制，2026-12-17）
+# 原先这里 clone 了 asvow/luci-app-tailscale（UPDATE_PACKAGE "luci-app-tailscale"），
+# 该前端已停止维护；其替代品 luci-app-tailscale-community 早已被 openwrt/luci 与
+# immortalwrt/luci（本仓库构建源 feeds 的 luci 就是它）收录，维护活跃。
+# 换成 community 后有两个必须的改动：
+#   1) 不能再出现 UPDATE_PACKAGE "luci-app-tailscale"：它的清理循环用
+#      `find ../feeds/luci ... -iname "*luci-app-tailscale*"`，会把 feed 里的
+#      luci-app-tailscale-community 目录一并 rm -rf 掉，符号在 .config 里直接消失；
+#   2) 不再让后端让出 /etc/init.d/tailscale 与 /etc/config/tailscale：
+#      community 是纯 LuCI 前端（tailscale-settings、ucode、js），不含这两个
+#      文件，不会与 tailscale 后端重叠。对应的 /files 删除 hack 撤销见
+#      Scripts/prepare-package-extras.sh。
 
 #UPDATE_PACKAGE "athena-led" "unraveloop/JDC-AX6600-Athena-LED-Controller" "main"
 

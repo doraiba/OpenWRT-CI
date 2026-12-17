@@ -67,6 +67,34 @@
 - 修复：`H5000M-NETMONITOR-AUTO`、`FM350-AUTO`、`NetWiz-AUTO`、`X86-MT-AUTO`、
   `WRT-BUILD` 统一改为 `WRT_TEST: ${{ inputs.TEST || false }}`。
 
+## [2026-12-17] Tailscale 前端换回 feed 自带的 luci-app-tailscale-community
+
+`asvow/luci-app-tailscale` 已停止维护，换回 feed 里一直在维护的
+`luci-app-tailscale-community`（openwrt/luci 与 immortalwrt/luci 的
+`applications/luci-app-tailscale-community`，`LUCI_DEPENDS=+tailscale
++ip-full +luci-base`，纯 LuCI：`etc/init.d/tailscale-settings`、
+`usr/libexec/tailscale-setup-firewall`、rpcd ucode、js 视图；中文 po
+`po/zh_Hans/tailscale-community.po` → `luci-i18n-tailscale-community-zh-cn`）。
+
+- `Scripts/fetch-packages.sh`：删除 `UPDATE_PACKAGE "luci-app-tailscale"
+  "asvow/luci-app-tailscale" "main"` 及其「让后端让出 init.d/config」的
+  sed 段 —— 该清理循环 `find ../feeds/luci ... -iname "*luci-app-tailscale*"`
+  会把 feed 里的 `luci-app-tailscale-community` 目录一并 `rm -rf`，导致
+  community 符号在 defconfig 时直接消失。
+- `Scripts/prepare-package-extras.sh`：撤销上游给 asvow 前端用的
+  `sed -i '/\/files/d' "$TS_FILE"`（该 sed 会删掉 tailscale Makefile 里
+  `$(INSTALL_BIN) ./files//tailscale.init → /etc/init.d/tailscale` 与
+  `$(INSTALL_DATA) ./files//tailscale.conf → /etc/config/tailscale` 两行）；
+  改为正向断言这两条安装行仍在 —— community 前端不含这两个文件，删了就
+  没有 tailscale 服务脚本和默认配置。
+- `Config/GENERAL.txt`：符号改为 `CONFIG_PACKAGE_tailscale=y` +
+  `CONFIG_PACKAGE_luci-app-tailscale-community=y` +
+  `CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y`（`ip-full=y` 已在
+  GENERAL 层）。
+- `.github/workflows/WRT-CORE.yml`：「校验 Tailscale 已就位并选中」改为断言
+  `package/feeds/luci/luci-app-tailscale-community` 存在、三个新符号选中、
+  旧 asvow 符号/目录不存在，并正向断言后端 Makefile 保留 init.d/config 安装行。
+
 ## [2026-12-16] kiri 改用上游完整版包（内置 docker CLI / Compose / buildx）
 
 之前为了省体积擅自选了 `kiri-lite`，再用 OpenWrt feed 的 `docker` 和

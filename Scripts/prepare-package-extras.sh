@@ -357,16 +357,20 @@ if [ -d "$PKG_PATH/luci-app-h5000m-fancontrol" ]; then
 	fi
 fi
 
-#修复TailScale配置文件冲突
+# Tailscale 后端保留 /etc/init.d/tailscale 与 /etc/config/tailscale（自用定制，2026-12-17）
+# 这里原先用 `sed -i '/\/files/d'` 删掉 tailscale Makefile 里所有含 /files 的行，
+# 好让 asvow/luci-app-tailscale（自带同名 init.d/config 的前端）独占文件。
+# 现在前端改为 feed 自带的 luci-app-tailscale-community —— 纯 LuCI（tailscale-settings、
+# ucode、js），不含 /etc/init.d/tailscale 与 /etc/config/tailscale —— 后端必须自己安装，
+# 否则固件里既没有 tailscale 服务脚本也没有默认配置。改为正向校验这两行仍在。
 FEEDS_PACKAGES="$PKG_PATH/../feeds/packages"
 TS_FILE="$(find "$FEEDS_PACKAGES" -maxdepth 3 -type f -wholename '*/tailscale/Makefile' -print -quit 2>/dev/null)"
 if [ -f "$TS_FILE" ]; then
-	echo " "
-
-	if sed -i '/\/files/d' "$TS_FILE"; then
-		echo "tailscale has been fixed!"
+	if grep -q '/etc/init\.d/tailscale' "$TS_FILE" && grep -q '/etc/config/tailscale' "$TS_FILE"; then
+		echo "tailscale: 后端保留 /etc/init.d/tailscale 与 /etc/config/tailscale（community 前端为纯 LuCI）"
 	else
-		echo "tailscale fix failed; continuing!"
+		echo "::error::$TS_FILE 缺少 /etc/init.d/tailscale 或 /etc/config/tailscale 安装行，Tailscale 服务将无法启动" >&2
+		exit 1
 	fi
 fi
 
